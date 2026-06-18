@@ -1,0 +1,221 @@
+name: Build Hand Model Mod
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Generate project files
+        run: |
+          mkdir -p handmodel/src/main/java/com/example/handmodel/mixin
+          mkdir -p handmodel/src/main/resources
+          mkdir -p handmodel/gradle/wrapper
+
+          # ── settings.gradle ──────────────────────────────────────────────
+          cat > handmodel/settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'handmodel'
+          EOF
+
+          # ── build.gradle ─────────────────────────────────────────────────
+          cat > handmodel/build.gradle << 'EOF'
+          plugins { id 'fabric-loom' version '1.9-SNAPSHOT' }
+          version = '1.0.0'
+          group = 'com.example.handmodel'
+          archivesBaseName = 'handmodel'
+          repositories {}
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": project.version }
+          }
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+          java {
+              withSourcesJar()
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+          # ── gradle.properties ────────────────────────────────────────────
+          cat > handmodel/gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+          minecraft_version=1.21.4
+          yarn_mappings=1.21.4+build.8
+          loader_version=0.16.9
+          fabric_version=0.110.0+1.21.4
+          EOF
+
+          # ── fabric.mod.json ──────────────────────────────────────────────
+          cat > handmodel/src/main/resources/fabric.mod.json << 'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "handmodel",
+            "version": "${version}",
+            "name": "Hand Model",
+            "description": "Change hand X Y Z via /handmodel",
+            "authors": ["Custom"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.example.handmodel.HandModelMod"]
+            },
+            "mixins": ["handmodel.mixins.json"],
+            "depends": {
+              "fabricloader": ">=0.15.0",
+              "minecraft": "~1.21.4",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          # ── handmodel.mixins.json ────────────────────────────────────────
+          cat > handmodel/src/main/resources/handmodel.mixins.json << 'EOF'
+          {
+            "required": true,
+            "package": "com.example.handmodel.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["HeldItemRendererMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          # ── HandModelConfig.java ─────────────────────────────────────────
+          cat > handmodel/src/main/java/com/example/handmodel/HandModelConfig.java << 'EOF'
+          package com.example.handmodel;
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          public class HandModelConfig {
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+              private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("handmodel.json");
+              public float rightX = 0f, rightY = 0f, rightZ = 0f;
+              public float leftX  = 0f, leftY  = 0f, leftZ  = 0f;
+              public static HandModelConfig load() {
+                  if (Files.exists(CONFIG_PATH)) {
+                      try {
+                          HandModelConfig cfg = GSON.fromJson(Files.readString(CONFIG_PATH), HandModelConfig.class);
+                          if (cfg != null) return cfg;
+                      } catch (IOException e) { e.printStackTrace(); }
+                  }
+                  return new HandModelConfig();
+              }
+              public void save() {
+                  try { Files.writeString(CONFIG_PATH, GSON.toJson(this)); }
+                  catch (IOException e) { e.printStackTrace(); }
+              }
+          }
+          EOF
+
+          # ── HandModelMod.java ────────────────────────────────────────────
+          cat > handmodel/src/main/java/com/example/handmodel/HandModelMod.java << 'EOF'
+          package com.example.handmodel;
+          import com.mojang.brigadier.arguments.FloatArgumentType;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+          import net.minecraft.text.Text;
+          public class HandModelMod implements ClientModInitializer {
+              private static HandModelConfig config = HandModelConfig.load();
+              @Override
+              public void onInitializeClient() {
+                  ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+                      dispatcher.register(
+                          ClientCommandManager.literal("handmodel")
+                              .then(ClientCommandManager.literal("right")
+                                  .then(ClientCommandManager.literal("x").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.rightX = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aRight X="+config.rightX)); return 1; })))
+                                  .then(ClientCommandManager.literal("y").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.rightY = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aRight Y="+config.rightY)); return 1; })))
+                                  .then(ClientCommandManager.literal("z").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.rightZ = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aRight Z="+config.rightZ)); return 1; }))))
+                              .then(ClientCommandManager.literal("left")
+                                  .then(ClientCommandManager.literal("x").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.leftX = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aLeft X="+config.leftX)); return 1; })))
+                                  .then(ClientCommandManager.literal("y").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.leftY = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aLeft Y="+config.leftY)); return 1; })))
+                                  .then(ClientCommandManager.literal("z").then(ClientCommandManager.argument("value", FloatArgumentType.floatArg(-2,2)).executes(ctx -> { config.leftZ = FloatArgumentType.getFloat(ctx,"value"); config.save(); ctx.getSource().sendFeedback(Text.literal("§aLeft Z="+config.leftZ)); return 1; }))))
+                              .then(ClientCommandManager.literal("get").executes(ctx -> { ctx.getSource().sendFeedback(Text.literal("§eRight: X="+config.rightX+" Y="+config.rightY+" Z="+config.rightZ+"\n§eLeft: X="+config.leftX+" Y="+config.leftY+" Z="+config.leftZ)); return 1; }))
+                              .then(ClientCommandManager.literal("reset").executes(ctx -> { config = new HandModelConfig(); config.save(); ctx.getSource().sendFeedback(Text.literal("§aReset!")); return 1; }))
+                      );
+                  });
+              }
+              public static HandModelConfig getConfig() { return config; }
+          }
+          EOF
+
+          # ── HeldItemRendererMixin.java ───────────────────────────────────
+          cat > handmodel/src/main/java/com/example/handmodel/mixin/HeldItemRendererMixin.java << 'EOF'
+          package com.example.handmodel.mixin;
+          import com.example.handmodel.HandModelConfig;
+          import com.example.handmodel.HandModelMod;
+          import net.minecraft.client.network.AbstractClientPlayerEntity;
+          import net.minecraft.client.render.VertexConsumerProvider;
+          import net.minecraft.client.render.item.HeldItemRenderer;
+          import net.minecraft.client.util.math.MatrixStack;
+          import net.minecraft.item.ItemStack;
+          import net.minecraft.util.Hand;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+          @Mixin(HeldItemRenderer.class)
+          public class HeldItemRendererMixin {
+              @Inject(method = "renderFirstPersonItem", at = @At("HEAD"))
+              private void onHead(AbstractClientPlayerEntity player, float tickDelta, float pitch, Hand hand, float swingProgress, ItemStack item, float equipProgress, MatrixStack matrices, VertexConsumerProvider vertexConsumers, int light, CallbackInfo ci) {
+                  HandModelConfig cfg = HandModelMod.getConfig();
+                  matrices.push();
+                  if (hand == Hand.MAIN_HAND) matrices.translate(cfg.rightX, cfg.rightY, cfg.rightZ);
+                  else matrices.translate(cfg.leftX, cfg.leftY, cfg.leftZ);
+              }
+              @Inject(method = "renderFirstPersonItem", at = @At("RETURN"))
+              private void onReturn(AbstractClientPlayerEntity player, float tickDelta, float pitch, Hand hand, float swingProgress, ItemStack item, float equipProgress, MatrixStack matrices, VertexConsumerProvider vertexConsumers, int light, CallbackInfo ci) {
+                  matrices.pop();
+              }
+          }
+          EOF
+
+      - name: Download Gradle Wrapper
+        run: |
+          cd handmodel
+          curl -sL https://services.gradle.org/distributions/gradle-8.8-bin.zip -o gradle-bin.zip
+          unzip -q gradle-bin.zip
+          mv gradle-8.8/bin/gradle .
+          rm -rf gradle-bin.zip gradle-8.8
+          ./gradle wrapper
+          rm gradle
+
+      - name: Build
+        run: |
+          cd handmodel
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+
+      - name: Upload JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: handmodel-mod
+          path: handmodel/build/libs/handmodel-1.0.0.jar
+          if-no-files-found: error
